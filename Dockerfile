@@ -29,7 +29,7 @@ RUN env GOARCH=$(echo "$TARGETPLATFORM" | cut -f2 -d/) \
 # OpenShift/Red Hat certification base for that CVE reduction - it does
 # not track upstream's UBI9 final stage and needs no RHEL entitlement
 # or subscription-manager credentials to build.
-FROM alpine:latest
+FROM alpine:3.24
 LABEL maintainers="Synology Authors" \
       description="Synology CSI Plugin"
 
@@ -47,7 +47,9 @@ LABEL maintainers="Synology Authors" \
 # observed to non-deterministically install samba on one build and not
 # the next (caught via Docker Scout flagging samba CVEs that Trivy
 # didn't). Excluding it forces the solver onto libwbclient every time.
-RUN apk add --no-cache e2fsprogs e2fsprogs-extra xfsprogs xfsprogs-extra blkid util-linux iproute2 bash btrfs-progs ca-certificates cifs-utils nfs-utils nvme-cli '!samba'
+# apk upgrade pulls patched versions of packages already baked into the
+# base image (e.g. zlib), which `apk add` alone leaves untouched.
+RUN apk upgrade --no-cache && apk add --no-cache e2fsprogs e2fsprogs-extra xfsprogs xfsprogs-extra blkid util-linux iproute2 bash btrfs-progs ca-certificates cifs-utils nfs-utils nvme-cli '!samba'
 
 # python3 is a declared dependency of nfs-utils and libnfsidmap (and
 # xfsprogs-extra), but only for helper scripts (mountstats, nfsiostat,
