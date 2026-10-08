@@ -49,6 +49,22 @@ LABEL maintainers="Synology Authors" \
 # didn't). Excluding it forces the solver onto libwbclient every time.
 RUN apk add --no-cache e2fsprogs e2fsprogs-extra xfsprogs xfsprogs-extra blkid util-linux iproute2 bash btrfs-progs ca-certificates cifs-utils nfs-utils nvme-cli '!samba'
 
+# python3 is a declared dependency of nfs-utils and libnfsidmap (and
+# xfsprogs-extra), but only for helper scripts (mountstats, nfsiostat,
+# xfs_scrub_all) this driver never runs - mount.nfs, mkfs.xfs and
+# xfs_growfs are native binaries. apk cannot drop a dependency
+# (`apk del` refuses, `apk add` has no --no-deps), so remove python3 and
+# its bytecode meta-packages (files plus apk db records) directly. This
+# keeps SBOM/CVE scanners, which read /lib/apk/db/installed, from
+# reporting the interpreter. apk itself is never run again at runtime.
+RUN for p in python3 python3-pyc python3-pycache-pyc0 pyc; do \
+        apk info -L "$p" | grep -v ':$' | grep . | sed 's|^|/|' | xargs rm -f; \
+    done; \
+    rm -rf /usr/lib/python3*; \
+    awk 'BEGIN{RS="";ORS="\n\n"} !/(^|\n)P:(python3|python3-pyc|python3-pycache-pyc0|pyc)\n/' \
+        /lib/apk/db/installed > /tmp/installed \
+    && cat /tmp/installed > /lib/apk/db/installed && rm /tmp/installed
+
 WORKDIR /
 
 # Copy and run CSI driver
