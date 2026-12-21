@@ -1,0 +1,35 @@
+# Fork-only: builds the Alpine image natively on amd64 and arm64 runners.
+# Must never be pushed to or proposed against SynologyOpenSource/synology-csi;
+# the repository guard below makes it a no-op anywhere but the fork.
+name: Build image (fork only)
+on:
+  push:
+    branches: [ci/github-image-build]
+  workflow_dispatch:
+
+jobs:
+  build:
+    if: github.repository == 'matonb/synology-csi'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6.0.1
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          build-args: IMAGE_VERSION=1.4.1
+          tags: matonb/synology-csi:ci-${{ matrix.arch }}
