@@ -1,17 +1,35 @@
-# Fork-only: builds the Alpine image natively on amd64 and arm64 runners.
+# Fork-only: builds and publishes the image to Docker Hub from GitHub, so every
+# published tag traces back to a workflow run and commit (BuildKit provenance
+# and SBOM attestations are attached to the images).
 # Must never be pushed to or proposed against SynologyOpenSource/synology-csi;
 # the repository guard below makes it a no-op anywhere but the fork.
-name: Build image (fork only)
+#
+# Run manually (Actions -> Build and publish image -> Run workflow) from the
+# ci/github-image-build branch, choosing the variant and the ref to build.
+# Required repository secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, and for the
+# ubi9 variant RH_USERNAME, RH_PASSWORD.
+name: Build and publish image (fork only)
 on:
-  push:
-    branches: [ci/github-image-build]
   workflow_dispatch:
+    inputs:
+      variant:
+        description: Image variant
+        type: choice
+        options: [alpine, ubi9]
+        default: alpine
+      ref:
+        description: Branch, tag or commit to build (e.g. feature/alpine-hardened-image, or fix/bump-go-1.25-cve-fixes for ubi9)
+        type: string
+        default: feature/alpine-hardened-image
+
+env:
+  IMAGE: matonb/synology-csi
 
 jobs:
   build:
     if: github.repository == 'matonb/synology-csi'
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - arch: amd64
@@ -21,15 +39,77 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
     steps:
       - uses: actions/checkout@v6.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - id: meta
+        run: |
+          version=$(sed -n 's/^IMAGE_VERSION=v\?//p' Makefile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
-      - name: Build (no push)
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@v6
+        env:
+          RH_USERNAME: ${{ secrets.RH_USERNAME }}
+          RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
         with:
           context: .
           file: Dockerfile
           platforms: linux/${{ matrix.arch }}
-          push: false
-          build-args: IMAGE_VERSION=1.4.1
-          tags: matonb/synology-csi:ci-${{ matrix.arch }}
+          build-args: IMAGE_VERSION=${{ steps.meta.outputs.version }}
+          secret-envs: |
+            ${{ inputs.variant == 'ubi9' && 'rh_username=RH_USERNAME' || '' }}
+            ${{ inputs.variant == 'ubi9' && 'rh_password=RH_PASSWORD' || '' }}
+          provenance: mode=max
+          sbom: true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Record digest
+        run: |
+          mkdir -p /tmp/digests
+          echo "${{ steps.build.outputs.digest }}" > "/tmp/digests/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Create tags
+        env:
+          TAG: ${{ needs.build.outputs.version }}-${{ inputs.variant }}-${{ needs.build.outputs.sha }}
+        run: |
+          amd64=$IMAGE@$(cat /tmp/digests/amd64)
+          arm64=$IMAGE@$(cat /tmp/digests/arm64)
+          docker buildx imagetools create -t "$IMAGE:$TAG" "$amd64" "$arm64"
+          docker buildx imagetools create -t "$IMAGE:$TAG-amd64" "$amd64"
+          docker buildx imagetools create -t "$IMAGE:$TAG-arm64" "$arm64"
+          # `latest` follows the ubi9 variant only, matching existing practice.
+          if [ "${{ inputs.variant }}" = ubi9 ]; then
+            docker buildx imagetools create -t "$IMAGE:latest" "$amd64" "$arm64"
+          fi
+          docker buildx imagetools inspect "$IMAGE:$TAG"
